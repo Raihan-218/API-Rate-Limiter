@@ -1,51 +1,22 @@
 # Distributed API Rate Limiter
 
-A simple Redis-backed distributed API rate limiter built with **Node.js, Express, and Redis**.
+A simple distributed API rate limiter built with **Node.js, Express, and Redis**.
 
-The project limits the number of API requests a user can make within a fixed time window. Since the request count is stored in Redis instead of application memory, multiple API server instances can share the same rate-limit state.
+It limits how many requests each client IP address can make, using a **token bucket**. The buckets are stored in Redis instead of application memory, so several API servers can share the same limits.
 
 ## Features
 
-* Redis-backed rate limiting
-* Per-user request limits
-* Fixed-window rate limiting
-* Shared state across multiple server instances
-* HTTP `429 Too Many Requests` response
-* Rate-limit response headers
-* Docker-based Redis setup
-* Simple Express middleware-style implementation
-
-## Tech Stack
-
-* **Node.js**
-* **Express.js**
-* **Redis**
-* **Docker**
-* **JavaScript (ES Modules)**
+* Token bucket rate limiting: allows short bursts, then a steady rate
+* Separate limit for each client IP address
+* Atomic updates with a Redis Lua script, so simultaneous requests can't exceed the limit
+* Limits shared across multiple server instances
+* HTTP `429 Too Many Requests` with a `Retry-After` header
+* Automatic reconnection if the Redis connection drops
+* Optional support for running behind a proxy or load balancer
 
 ## Architecture
 
-```text
-                    Client
-                       |
-                       v
-                +--------------+
-                |   Express    |
-                |    Server    |
-                +------+-------+
-                       |
-                       v
-                +--------------+
-                | Rate Limiter |
-                +------+-------+
-                       |
-                       v
-                +--------------+
-                |    Redis     |
-                +--------------+
-```
-
-Because Redis stores the request count, multiple Node.js servers can use the same rate-limit state:
+Each server checks Redis before handling a request:
 
 ```text
                     Client
@@ -64,32 +35,20 @@ Because Redis stores the request count, multiple Node.js servers can use the sam
                      Redis
 ```
 
+If each server kept its own counters in memory, a client could get a fresh limit from every server. With Redis, they all use the same bucket for a client.
+
+This repository contains the API server and a Docker Compose file for Redis. It does not include a load balancer.
+
 ## How It Works
 
-The MVP uses a **Fixed Window** rate-limiting algorithm.
+Each IP address has a bucket of tokens:
 
-For example:
+1. A new bucket starts full, with 5 tokens by default.
+2. Each request takes 1 token.
+3. Tokens refill continuously, at 0.5 per second by default, up to the bucket's capacity.
+4. If less than 1 token is left, the request is rejected with HTTP `429`.
 
-```text
-Limit  = 5 requests
-Window = 10 seconds
-```
-
-For each user, Redis maintains a counter:
-
-```text
-rate-limit:raihan → 3
-```
-
-When a request arrives:
-
-1. Identify the user using the `X-User-ID` header.
-2. Increment the user's Redis counter.
-3. If this is the first request, set a TTL of 10 seconds.
-4. Allow the request if the counter is within the limit.
-5. Otherwise return HTTP `429`.
-
-Example:
+With the default settings, a client can send 5 requests at once, then 1 more every 2 seconds:
 
 ```text
 Request 1 → 200 OK
@@ -97,246 +56,168 @@ Request 2 → 200 OK
 Request 3 → 200 OK
 Request 4 → 200 OK
 Request 5 → 200 OK
-Request 6 → 429 Too Many Requests
+Request 6 → 429 Too Many Requests (Retry-After: 2)
 ```
 
-After the 10-second window expires, Redis automatically removes the key and the user gets a fresh window.
+The refill and the check run together in one Lua script (`src/scripts/tokenBucket.lua`). It uses the Redis server's clock, so differences between the API servers' clocks don't matter. Unused buckets expire once they would have fully refilled.
 
 ## Project Structure
 
 ```text
-distributed-rate-limiter/
-│
+API-Rate-Limiter/
 ├── src/
-│   ├── rateLimiter.js
-│   └── server.js
-│
-├── .env
+│   ├── config/
+│   │   └── redis.js                 # Redis client and reconnection
+│   ├── middleware/
+│   │   └── rateLimiter.js           # Express middleware
+│   ├── routes/
+│   │   └── test.routes.js           # Test endpoint
+│   ├── scripts/
+│   │   └── tokenBucket.lua          # Token bucket algorithm
+│   ├── services/
+│   │   └── rateLimiter.service.js   # Runs the Lua script
+│   └── server.js                    # Entry point
+├── .env.example
 ├── docker-compose.yml
 ├── package.json
 └── README.md
 ```
 
-## Prerequisites
+## Getting Started
 
-Make sure you have installed:
+You need:
 
-* Node.js
-* npm
-* Docker
+* Node.js 18.19 or later
+* Redis, either through Docker or installed directly
 
-## Installation
-
-Clone the repository:
+### 1. Clone and install
 
 ```bash
-git clone <your-repository-url>
-cd distributed-rate-limiter
-```
-
-Install dependencies:
-
-```bash
+git clone https://github.com/Raihan-218/API-Rate-Limiter.git
+cd API-Rate-Limiter
 npm install
 ```
 
-## Start Redis
+### 2. Create the `.env` file
 
-Start the Redis container:
+```bash
+cp .env.example .env
+```
+
+### 3. Start Redis
+
+With Docker:
 
 ```bash
 docker compose up -d
 ```
 
-Verify that Redis is running:
+Or, on Windows with Redis installed in WSL, run this and leave the window open:
 
 ```bash
-docker ps
+wsl redis-server
 ```
 
-You should see the `rate-limiter-redis` container running.
-
-## Environment Variables
-
-Create a `.env` file:
-
-```env
-PORT=3000
-REDIS_URL=redis://localhost:6379
-```
-
-## Start the Server
+### 4. Start the server
 
 ```bash
 npm start
 ```
 
-The server will start on:
-
-```text
-http://localhost:3000
-```
+The server runs on `http://localhost:3000`. Redis must be running first, otherwise the server exits with an error.
 
 ## API
 
-### Test Endpoint
+### `GET /api/test`
 
-```http
-GET /api/test
-```
-
-The user can be identified using:
-
-```http
-X-User-ID: raihan
-```
-
-Example using cURL:
+A sample endpoint protected by the rate limiter.
 
 ```bash
-curl -H "X-User-ID: raihan" http://localhost:3000/api/test
+curl -i http://localhost:3000/api/test
 ```
 
-### Successful Response
+In Windows PowerShell, use `curl.exe` instead of `curl`.
+
+**Allowed:** `200 OK`
 
 ```json
-{
-  "success": true,
-  "message": "Request allowed"
-}
+{ "message": "Request allowed" }
 ```
 
-### Rate Limit Exceeded
-
-After exceeding the limit:
+**Limit exceeded:** `429 Too Many Requests`
 
 ```json
-{
-  "success": false,
-  "message": "Too many requests"
-}
+{ "message": "Too many requests" }
 ```
 
-HTTP status:
+A `429` response includes a `Retry-After` header with the number of seconds to wait before trying again.
 
-```text
-429 Too Many Requests
-```
+To see the limit in action, send 6 requests in a row from a Bash shell:
 
-## Rate Limit Headers
-
-The API returns:
-
-```text
-X-RateLimit-Limit
-X-RateLimit-Remaining
-```
-
-Example:
-
-```text
-X-RateLimit-Limit: 5
-X-RateLimit-Remaining: 2
+```bash
+for i in 1 2 3 4 5 6; do
+  curl -s -o /dev/null -w "%{http_code}\n" http://localhost:3000/api/test
+done
 ```
 
 ## Configuration
 
-The rate limit can be changed in `server.js`:
+Settings are read from environment variables or the `.env` file:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `3000` | Port the server listens on |
+| `REDIS_URL` | `redis://localhost:6379` | Redis connection URL |
+| `RATE_LIMIT_CAPACITY` | `5` | Bucket size: the most requests a client can send at once |
+| `RATE_LIMIT_REFILL_RATE` | `0.5` | Tokens added per second. Must be greater than 0 |
+| `TRUST_PROXY` | empty | Proxies to trust when finding the client's IP address |
+
+For example, to allow bursts of 100 requests and an average of 60 requests per minute:
+
+```env
+RATE_LIMIT_CAPACITY=100
+RATE_LIMIT_REFILL_RATE=1
+```
+
+### Running behind a proxy or load balancer
+
+Set `TRUST_PROXY` to the number of proxies in front of the server, such as `1`, or to a comma-separated list of their IP addresses or subnets. Without it, every client appears to have the proxy's IP address and shares one limit.
+
+Leave it empty if clients connect directly. Otherwise they can fake their IP address with an `X-Forwarded-For` header.
+
+## Using the Limiter on Other Routes
+
+Add the middleware to any route:
 
 ```javascript
-const LIMIT = 5;
-const WINDOW = 10;
+import rateLimiter from "../middleware/rateLimiter.js";
+
+router.get("/api/example", rateLimiter, (req, res) => {
+    res.json({ message: "Hello" });
+});
 ```
 
-For example:
+All routes that use it share one bucket per client.
 
-```javascript
-const LIMIT = 100;
-const WINDOW = 60;
-```
+## Limitations
 
-means:
+* Clients that share an IP address, such as an office network, share one limit.
+* IPv6 addresses are limited individually, so a client with a large IPv6 range can avoid the limit by switching addresses.
+* While Redis is unavailable, rate-limited routes return HTTP `500`.
+* Every route has the same limit.
+* `npm test` only checks syntax. There are no automated behaviour tests yet.
 
-```text
-100 requests / 60 seconds
-```
+## Possible Improvements
 
-## Why Redis?
-
-An in-memory rate limiter would store counters inside a Node.js process:
-
-```text
-Node Server 1
-     |
-     └── Map
-```
-
-This fails when multiple servers are running because every server has its own counter.
-
-Redis provides shared state:
-
-```text
-             Redis
-               |
-       +-------+-------+
-       |       |       |
-     Node 1  Node 2  Node 3
-```
-
-Therefore, requests handled by different servers still use the same rate-limit counter.
-
-## Limitations of the MVP
-
-This project intentionally keeps the implementation simple.
-
-Current limitations:
-
-* Uses a fixed-window algorithm
-* No Redis Cluster
-* No authentication system
-* No persistent analytics
-* No monitoring/dashboard
-* No advanced per-route configuration
-* No atomic Lua-based token bucket
-* Basic Redis failure handling
-
-These can be added in future versions.
-
-## Future Improvements
-
-### V2
-
-* Sliding Window algorithm
-* Token Bucket algorithm
-* Atomic Redis Lua scripts
-* Configurable limits per API route
-* API-key based rate limiting
-* IP-based rate limiting
-
-### V3
-
-* Multiple Node.js instances
-* Load balancing
-* Dockerized application servers
-* Redis high availability
-* Redis Cluster
-* Prometheus metrics
-* Monitoring dashboard
-* Load testing
-
-## Learning Goals
-
-This project demonstrates:
-
-* API rate limiting
-* Redis
-* Distributed state management
-* Express middleware
-* HTTP status codes
-* TTL-based key expiration
-* Horizontal scaling concepts
-* Basic distributed-system design
+* Automated tests against Redis
+* Validation of settings at startup
+* HTTP `503` responses while Redis is unavailable
+* `X-RateLimit-*` response headers
+* Different limits for each route
+* Limits per user or API key, once the API has authentication
+* Dockerized application servers and a load balancer
+* Metrics and monitoring
 
 ## License
 
-This project is open-source and available under the MIT License.
+This project is licensed under the MIT License.
