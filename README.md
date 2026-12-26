@@ -159,7 +159,7 @@ A `429` response includes a `Retry-After` header with the number of seconds to w
 { "message": "Service temporarily unavailable" }
 ```
 
-The limit can't be checked without Redis, so requests are rejected until the connection is restored.
+The limit can't be checked without Redis, so requests are rejected until it is available again. The same happens if Redis takes longer than 1 second to respond.
 
 To see the limit in action, send 6 requests in a row from a Bash shell:
 
