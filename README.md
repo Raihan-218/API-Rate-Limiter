@@ -78,6 +78,7 @@ API-Rate-Limiter/
 │   ├── services/
 │   │   └── rateLimiter.service.js   # Runs the Lua script
 │   └── server.js                    # Entry point
+├── tests/                           # Tests, run with npm test
 ├── .env.example
 ├── docker-compose.yml
 ├── package.json
@@ -210,17 +211,33 @@ router.get("/api/example", rateLimiter, (req, res) => {
 
 All routes that use it share one bucket per client.
 
+## Tests
+
+The tests run the real server against Redis, so start Redis first:
+
+```bash
+npm test
+```
+
+By default they use database 15 of the Redis at `localhost:6379`, which keeps them away from the app's own data in database 0. To use a different Redis, set `TEST_REDIS_URL`:
+
+```bash
+TEST_REDIS_URL=redis://localhost:6380 npm test
+```
+
+In Windows PowerShell, run `$env:TEST_REDIS_URL = "redis://localhost:6380"` first, then `npm test`.
+
+They cover the limit and refill, simultaneous requests, limits shared between servers, attempts to avoid the limit, invalid settings, and Redis outages. The outage tests cut the connection between the server and Redis, so Redis itself keeps running.
+
 ## Limitations
 
 * Clients that share an IP address, such as an office network, share one limit.
 * IPv6 addresses are limited individually, so a client with a large IPv6 range can avoid the limit by switching addresses.
 * While Redis is unavailable, rate-limited routes reject every request.
 * Every route has the same limit.
-* `npm test` only checks syntax. There are no automated behaviour tests yet.
 
 ## Possible Improvements
 
-* Automated tests against Redis
 * `X-RateLimit-*` response headers
 * Different limits for each route
 * Limits per user or API key, once the API has authentication
