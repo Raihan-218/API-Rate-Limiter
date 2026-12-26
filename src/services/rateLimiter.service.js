@@ -11,9 +11,9 @@ export default class RateLimiter {
         this.refillRate = refillRate;
     }
 
-    async allowRequest(userId) {
+    async allowRequest(clientId) {
         const result = await redisClient.eval(tokenBucketScript, {
-            keys: [`rate-limit:${userId}`],
+            keys: [`rate-limit:${clientId}`],
             arguments: [String(this.capacity), String(this.refillRate), "1"]
         });
 

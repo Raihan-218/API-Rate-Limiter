@@ -5,6 +5,12 @@ import testRoutes from "./routes/test.routes.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
+const trustProxy = process.env.TRUST_PROXY;
+
+// Behind a proxy, req.ip is the proxy's address unless Express is told which proxies to trust.
+if (trustProxy) {
+    app.set("trust proxy", /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy);
+}
 
 app.use(testRoutes);
 

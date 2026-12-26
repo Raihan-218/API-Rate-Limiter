@@ -6,8 +6,8 @@ const limiter = new RateLimiter({
 });
 
 export default async function rateLimiter(req, res, next) {
-    const userId = String(req.query.user || req.ip || "anonymous");
-    const result = await limiter.allowRequest(userId);
+    // Only use the IP address: query parameters and headers can be set to anything by the client.
+    const result = await limiter.allowRequest(req.ip || "unknown");
 
     if (!result.allowed) {
         res.set("Retry-After", String(result.retryAfter));
