@@ -67,6 +67,7 @@ The refill and the check run together in one Lua script (`src/scripts/tokenBucke
 API-Rate-Limiter/
 ├── src/
 │   ├── config/
+│   │   ├── rateLimit.js             # Reads and checks the rate limit settings
 │   │   └── redis.js                 # Redis client and reconnection
 │   ├── middleware/
 │   │   └── rateLimiter.js           # Express middleware
@@ -152,6 +153,14 @@ In Windows PowerShell, use `curl.exe` instead of `curl`.
 
 A `429` response includes a `Retry-After` header with the number of seconds to wait before trying again.
 
+**Redis unavailable:** `503 Service Unavailable`
+
+```json
+{ "message": "Service temporarily unavailable" }
+```
+
+The limit can't be checked without Redis, so requests are rejected until the connection is restored.
+
 To see the limit in action, send 6 requests in a row from a Bash shell:
 
 ```bash
@@ -168,9 +177,11 @@ Settings are read from environment variables or the `.env` file:
 | --- | --- | --- |
 | `PORT` | `3000` | Port the server listens on |
 | `REDIS_URL` | `redis://localhost:6379` | Redis connection URL |
-| `RATE_LIMIT_CAPACITY` | `5` | Bucket size: the most requests a client can send at once |
+| `RATE_LIMIT_CAPACITY` | `5` | Bucket size: the most requests a client can send at once. Must be 1 or more |
 | `RATE_LIMIT_REFILL_RATE` | `0.5` | Tokens added per second. Must be greater than 0 |
 | `TRUST_PROXY` | empty | Proxies to trust when finding the client's IP address |
+
+The server won't start if either rate limit setting is invalid.
 
 For example, to allow bursts of 100 requests and an average of 60 requests per minute:
 
@@ -203,15 +214,13 @@ All routes that use it share one bucket per client.
 
 * Clients that share an IP address, such as an office network, share one limit.
 * IPv6 addresses are limited individually, so a client with a large IPv6 range can avoid the limit by switching addresses.
-* While Redis is unavailable, rate-limited routes return HTTP `500`.
+* While Redis is unavailable, rate-limited routes reject every request.
 * Every route has the same limit.
 * `npm test` only checks syntax. There are no automated behaviour tests yet.
 
 ## Possible Improvements
 
 * Automated tests against Redis
-* Validation of settings at startup
-* HTTP `503` responses while Redis is unavailable
 * `X-RateLimit-*` response headers
 * Different limits for each route
 * Limits per user or API key, once the API has authentication
